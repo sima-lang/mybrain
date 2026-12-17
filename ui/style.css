@@ -11,6 +11,10 @@
 
 * { box-sizing: border-box; }
 
+/* Атрибут hidden должен побеждать любые display из правил ниже:
+   иначе у фото и видео остаётся панель подсветки. */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);

@@ -128,14 +128,24 @@ def _doc(source: str, kind: str, path: str, title: str, content: str,
     }
 
 
-def build(db_path: str, scale: float = 1.0, quiet: bool = False) -> dict:
-    """Создать (или пересоздать) безобидный архив. Возвращает счётчики."""
+def build(db_path: str, scale: float = 1.0, quiet: bool = False,
+          home: str | None = None, city: str | None = None) -> dict:
+    """Создать (или пересоздать) безобидный архив. Возвращает счётчики.
+
+    home и city нужны для демонстрационных сборок: чтобы на скриншотах не было
+    настоящего домашнего пути и города.
+    """
     rng = random.Random(SEED)
     conn = db.init(db_path)
     conn.execute("DELETE FROM documents")
     conn.commit()
 
-    home = os.path.expanduser("~")
+    home = home or os.path.expanduser("~")
+    if city:
+        for index, (title, url) in enumerate(BROWSER):
+            if "город" in title or "olgograd" in url:
+                BROWSER[index] = (title.replace("городе", city).replace("город", city),
+                                  url.replace("volgograd", "gorod"))
     start = datetime(2024, 1, 15, 9, 0, 0)
     span_days = (datetime(2026, 12, 1) - start).days
 
