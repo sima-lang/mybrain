@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import html
 import json
+import mimetypes
 import os
 import secrets
 import sys
@@ -111,7 +112,12 @@ class Handler(BaseHTTPRequestHandler):
         ".svg": "image/svg+xml",
         ".png": "image/png",
         ".ico": "image/x-icon",
+        ".webmanifest": "application/manifest+json; charset=utf-8",
     }
+
+    # Запрос принимаем только на localhost: это защита от DNS-rebinding,
+    # когда чужой сайт пытается достучаться до локального архива.
+    LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
     # ---------------------------------------------------------------- утилиты
     def _send(self, code: int, body: bytes, ctype: str, extra: list[tuple] | None = None):
@@ -187,7 +193,18 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(raw)
         return parsed.path, urllib.parse.parse_qs(parsed.query)
 
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):                     # IPv6: [::1]:8765
+            host = host[1:host.find("]")] if "]" in host else host
+        else:
+            host = host.rsplit(":", 1)[0]
+        return host in self.LOCAL_HOSTS
+
     def do_GET(self):
+        if not self._host_ok():
+            self._send(403, b"only localhost", "text/plain; charset=utf-8")
+            return
         route, query = self._route()
 
         if route == "/login":
@@ -202,11 +219,18 @@ class Handler(BaseHTTPRequestHandler):
         if route in ("/", "/index.html"):
             self._file("ui/index.html", "text/html; charset=utf-8")
             return
+        if route == "/manifest.webmanifest":
+            self._file("ui/manifest.webmanifest",
+                       "application/manifest+json; charset=utf-8")
+            return
         if route == "/api/search":
             self.api_search(query)
             return
         if route == "/api/doc":
             self.api_doc(query)
+            return
+        if route == "/api/file":
+            self.api_file(query)
             return
         if route == "/api/stats":
             conn = self.connect()
@@ -218,6 +242,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
+        if not self._host_ok():
+            self._send(403, b"only localhost", "text/plain; charset=utf-8")
+            return
         parsed = urllib.parse.urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(min(length, LOGIN_BODY_LIMIT)).decode("utf-8", "replace")
@@ -267,6 +294,75 @@ class Handler(BaseHTTPRequestHandler):
             self._json(doc)
         finally:
             conn.close()
+
+    def api_file(self, query: dict):
+        """Отдать файл из архива (превью фото, проигрывание видео).
+
+        Отдаём только то, что уже проиндексировано: путь берём из базы по id,
+        поэтому произвольное чтение файлов через API невозможно.
+        """
+        raw = (query.get("id") or [""])[0]
+        if not str(raw).strip().isdigit():
+            self._send(400, b"id must be a number", "text/plain; charset=utf-8")
+            return
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT path, title, kind FROM documents WHERE id=?",
+                               (int(raw),)).fetchone()
+        finally:
+            conn.close()
+        if not row or not row["path"]:
+            self._send(404, b"no file for this document", "text/plain; charset=utf-8")
+            return
+        path = row["path"]
+        if not os.path.isfile(path):
+            # Телефон отключён или файл удалён — интерфейс покажет заглушку.
+            self._send(404, b"file is not available now", "text/plain; charset=utf-8")
+            return
+
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        status = 200
+        range_header = self.headers.get("Range") or ""
+        if range_header.startswith("bytes="):
+            spec = range_header[len("bytes="):].split(",")[0].strip()
+            first, _, last = spec.partition("-")
+            try:
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                elif last:                      # суффиксная форма: bytes=-500
+                    start = max(0, size - int(last))
+                if start > end or start >= size:
+                    raise ValueError
+                end = min(end, size - 1)
+                status = 206
+            except ValueError:
+                self._send(416, b"bad range", "text/plain; charset=utf-8")
+                return
+
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "private, max-age=300")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (OSError, BrokenPipeError):
+            pass
 
     def _login_page(self, error: str = "") -> str:
         # При включённой маске подсказок об ошибке нет: любой ввод «принимается».

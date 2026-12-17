@@ -1,0 +1,17 @@
+{
+  "name": "My Brain — личный архив",
+  "short_name": "My Brain",
+  "description": "Локальный поиск по личному архиву: файлы, фото, видео, история",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e1116",
+  "theme_color": "#0e1116",
+  "lang": "ru",
+  "icons": [
+    { "src": "/ui/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/ui/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/ui/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

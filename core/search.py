@@ -38,6 +38,23 @@ def _rows_to_dicts(rows) -> list[dict]:
     return out
 
 
+def latest(conn: sqlite3.Connection, limit: int = 30, source: str | None = None,
+           kind: str | None = None) -> list[dict]:
+    """Свежие записи без поискового запроса — для вкладок «Фото», «Видео» и т.п."""
+    filters, params = [], []
+    if source:
+        filters.append("source = ?")
+        params.append(source)
+    if kind:
+        filters.append("kind = ?")
+        params.append(kind)
+    where = (" WHERE " + " AND ".join(filters)) if filters else ""
+    sql = ("SELECT id, source, kind, path, uri, title, author, created_at, size, "
+           "NULL AS snippet, NULL AS score, NULL AS content FROM documents"
+           f"{where} ORDER BY created_at DESC LIMIT ?")
+    return _rows_to_dicts(conn.execute(sql, [*params, limit]).fetchall())
+
+
 def search(
     conn: sqlite3.Connection,
     query: str,
@@ -46,9 +63,12 @@ def search(
     kind: str | None = None,
     snippet_chars: int = 240,
 ) -> list[dict]:
-    """Найти документы. Возвращает список словарей со сниппетом."""
+    """Найти документы. Возвращает список словарей со сниппетом.
+
+    Пустой запрос — не ошибка: показываем свежие записи (это вид по умолчанию).
+    """
     if not tokens(query):
-        return []
+        return latest(conn, limit=limit, source=source, kind=kind)
 
     filters, params = [], []
     if source:

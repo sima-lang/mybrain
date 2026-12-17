@@ -2,40 +2,55 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>My Brain — локальный поиск</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>My Brain — личный архив</title>
 <link rel="stylesheet" href="/ui/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/ui/icon-192.png">
+<link rel="apple-touch-icon" href="/ui/icon-192.png">
+<meta name="theme-color" content="#0e1116">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 </head>
 <body>
 <header>
-  <h1>My Brain</h1>
-  <p class="sub">Личный архив: файлы, браузер, Telegram, телефон. Всё локально.</p>
+  <div class="brand">
+    <img class="logo" src="/ui/icon-192.png" alt="">
+    <div>
+      <h1>My Brain</h1>
+      <p class="sub">Личный архив: файлы, фото, видео, история. Всё локально.</p>
+    </div>
+  </div>
 </header>
 
 <main>
+  <nav class="tabs" id="tabs">
+    <button type="button" data-kind="" class="active">Всё</button>
+    <button type="button" data-kind="photo">Фото</button>
+    <button type="button" data-kind="video">Видео</button>
+    <button type="button" data-kind="document">Документы</button>
+    <button type="button" data-kind="history">История</button>
+  </nav>
+
   <form id="search-form">
-    <input id="q" type="search" placeholder="Что искать? Например: закон Ома, договор, 3060" autofocus>
+    <input id="q" type="search" placeholder="Слово, имя файла или папка" autocomplete="off">
     <select id="source">
       <option value="">все источники</option>
       <option value="files">файлы ПК</option>
       <option value="browser">браузер</option>
-      <option value="telegram">Telegram</option>
       <option value="phone">телефон</option>
-    </select>
-    <select id="kind">
-      <option value="">любой тип</option>
-      <option value="text">текст</option>
-      <option value="message">сообщение</option>
-      <option value="history">история</option>
-      <option value="photo">фото</option>
-      <option value="video">видео</option>
-      <option value="document">документ</option>
+      <option value="telegram">Telegram</option>
     </select>
     <button type="submit">Найти</button>
   </form>
 
   <p id="status" class="status"></p>
   <div id="results"></div>
+  <p id="offline" class="offline" hidden>
+    Сервер My Brain не отвечает.<br>
+    На телефоне открой Termux и набери <code>mb</code> — он поднимет сервер и откроет эту страницу.
+  </p>
 </main>
 
 <dialog id="viewer">
@@ -46,7 +61,9 @@
     </header>
     <p id="doc-meta" class="meta"></p>
 
-    <div class="findbar">
+    <div id="doc-media" class="media" hidden></div>
+
+    <div class="findbar" id="findbar">
       <input id="find" type="search" placeholder="подсветить слово (по умолчанию — слово из поиска)">
       <button id="find-clear" type="button" title="Снять подсветку">сброс</button>
       <button id="find-prev" type="button" title="Предыдущее совпадение">‹</button>
@@ -65,96 +82,184 @@
 
 <script src="/ui/highlight.js"></script>
 <script>
-const form = document.getElementById('search-form');
-const status = document.getElementById('status');
-const results = document.getElementById('results');
-const viewer = document.getElementById('viewer');
-const docBody = document.getElementById('doc-body');
-const findInput = document.getElementById('find');
-const findCount = document.getElementById('find-count');
-
 const NO_TEXT = '(нет текста: у этого файла индексируются только имя, дата и папка)';
 const esc = MBHighlight.escapeHtml;
 
-let lastQuery = '';      // запрос, которым искали
-let currentDoc = null;   // открытый документ
-let marks = [];          // найденные совпадения в открытом файле
+const el = (id) => document.getElementById(id);
+const state = { kind: '', source: '', query: '', rows: [] };
+let currentDoc = null;
+let marks = [];
 let markIndex = -1;
 
-/* ---------------------------------------------------------------- поиск */
+/* ------------------------------------------------------------------ поиск */
 async function runSearch(query) {
-  if (!query.trim()) { status.textContent = 'Введите запрос.'; return; }
-  lastQuery = query;
-  status.textContent = 'Ищу…';
-  results.innerHTML = '';
+  state.query = query || '';
+  el('status').textContent = 'Ищу…';
+  el('results').innerHTML = '';
+  el('offline').hidden = true;
   const params = new URLSearchParams({
-    q: query,
-    source: document.getElementById('source').value,
-    kind: document.getElementById('kind').value,
-    limit: '50'
+    q: state.query,
+    source: el('source').value,
+    kind: state.kind,
+    limit: '60'
   });
-  const res = await fetch('/api/search?' + params.toString());
-  const data = await res.json();
-  status.textContent = data.count ? `Найдено: ${data.count}` : 'Ничего не найдено.';
-  for (const row of data.results) {
-    const div = document.createElement('div');
-    div.className = 'card';
-    const title = esc(row.title || '(без названия)');
-    const snip = esc(row.snippet || '').replace(/⟦/g, '<mark>').replace(/⟧/g, '</mark>');
-    div.innerHTML = `
-      <h3><a href="#" data-id="${row.id}">${title}</a></h3>
-      <p class="meta">${esc(row.source)} / ${esc(row.kind)}
-        ${row.created_at ? '· ' + esc(row.created_at.slice(0, 16).replace('T', ' ')) : ''}</p>
-      ${row.path ? `<p class="path">${esc(row.path)}</p>` : ''}
-      ${snip ? `<p class="snippet">${snip}</p>` : ''}`;
-    div.querySelector('a').addEventListener('click', (e) => {
-      e.preventDefault();
-      openDoc(row.id);
-    });
-    results.appendChild(div);
+  let data;
+  try {
+    const res = await fetch('/api/search?' + params.toString());
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    data = await res.json();
+  } catch (err) {
+    el('status').textContent = '';
+    el('offline').hidden = false;
+    return;
+  }
+  state.rows = data.results || [];
+  const empty = state.rows.length === 0;
+  el('status').textContent = empty
+    ? (state.query ? 'Ничего не найдено.' : 'Пока ничего не собрано.')
+    : (state.query ? `Найдено: ${data.count}` : `Свежие записи: ${data.count}`);
+  render(state.rows);
+}
+
+function render(rows) {
+  const asGrid = ['photo', 'video', 'document'].includes(state.kind);
+  const box = el('results');
+  box.innerHTML = '';
+  if (asGrid) {
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    rows.forEach((row) => grid.appendChild(tile(row)));
+    box.appendChild(grid);
+  } else {
+    rows.forEach((row) => box.appendChild(card(row)));
   }
 }
 
-/* ------------------------------------------------------- просмотр файла */
-async function openDoc(id) {
-  const doc = await (await fetch('/api/doc?id=' + id)).json();
-  if (doc.error) { status.textContent = doc.error; return; }
+function when(row) {
+  return row.created_at ? row.created_at.slice(0, 16).replace('T', ' ') : '';
+}
+
+function human(size) {
+  if (!size) return '';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+  let i = 0;
+  let value = size;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+  return `${value >= 10 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
+}
+
+function tile(row) {
+  const node = document.createElement('article');
+  node.className = 'tile';
+  const id = row.id;
+  let preview = '<div class="ph">📄</div>';
+  if (row.kind === 'photo') {
+    preview = `<img loading="lazy" src="/api/file?id=${id}" alt="">`;
+  } else if (row.kind === 'video') {
+    preview = `<video preload="metadata" muted playsinline src="/api/file?id=${id}"></video>`
+            + '<span class="play">▶</span>';
+  }
+  node.innerHTML = `
+    <div class="thumb">${preview}</div>
+    <div class="tile-body">
+      <p class="tile-title">${esc(row.title || '(без названия)')}</p>
+      <p class="meta">${esc(when(row))}${row.size ? ' · ' + human(row.size) : ''}</p>
+    </div>`;
+  const media = node.querySelector('img, video');
+  if (media) {
+    media.addEventListener('error', () => {
+      node.querySelector('.thumb').innerHTML = '<div class="ph">нет файла</div>';
+    });
+  }
+  node.addEventListener('click', () => openDoc(row));
+  return node;
+}
+
+function card(row) {
+  const div = document.createElement('div');
+  div.className = 'card';
+  const snip = esc(row.snippet || '').replace(/⟦/g, '<mark>').replace(/⟧/g, '</mark>');
+  div.innerHTML = `
+    <h3><a href="#" data-id="${row.id}">${esc(row.title || '(без названия)')}</a></h3>
+    <p class="meta">${esc(row.source)} / ${esc(row.kind)}${when(row) ? ' · ' + esc(when(row)) : ''}</p>
+    ${row.path ? `<p class="path">${esc(row.path)}</p>` : ''}
+    ${snip ? `<p class="snippet">${snip}</p>` : ''}`;
+  div.querySelector('a').addEventListener('click', (event) => {
+    event.preventDefault();
+    openDoc(row);
+  });
+  return div;
+}
+
+/* ---------------------------------------------------------- просмотр файла */
+async function openDoc(row) {
+  let doc = row;
+  if (row.content === undefined) {
+    try {
+      const res = await fetch('/api/doc?id=' + row.id);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      doc = await res.json();
+    } catch (err) {
+      el('status').textContent = 'Не удалось открыть документ.';
+      return;
+    }
+  }
   currentDoc = doc;
 
-  document.getElementById('doc-title').textContent = doc.title || '(без названия)';
-  const meta = [doc.source, doc.kind, doc.created_at, doc.path].filter(Boolean).join(' · ');
-  document.getElementById('doc-meta').textContent =
-    meta + (doc.truncated ? ` · показаны первые ${doc.content.length.toLocaleString('ru-RU')} символов` : '');
+  el('doc-title').textContent = doc.title || '(без названия)';
+  const parts = [doc.source, doc.kind, doc.created_at, doc.path].filter(Boolean);
+  if (doc.truncated) parts.push(`показаны первые ${doc.content.length.toLocaleString('ru-RU')} символов`);
+  el('doc-meta').textContent = parts.join(' · ');
 
-  const metaBody = document.getElementById('doc-meta-body');
   try {
-    metaBody.textContent = doc.meta ? JSON.stringify(JSON.parse(doc.meta), null, 2) : '—';
-  } catch (e) {
-    metaBody.textContent = doc.meta || '—';
+    el('doc-meta-body').textContent = doc.meta
+      ? JSON.stringify(JSON.parse(doc.meta), null, 2) : '—';
+  } catch (err) {
+    el('doc-meta-body').textContent = doc.meta || '—';
   }
 
-  // По умолчанию подсвечиваем то, чем искали.
-  findInput.value = lastQuery || '';
-  applyHighlight(findInput.value);
-  viewer.showModal();
+  const media = el('doc-media');
+  media.innerHTML = '';
+  media.hidden = true;
+  const isMedia = doc.kind === 'photo' || doc.kind === 'video';
+  el('findbar').hidden = isMedia;
+  el('doc-body').hidden = isMedia;
+
+  if (isMedia) {
+    media.hidden = false;
+    const url = '/api/file?id=' + doc.id;
+    const node = document.createElement(doc.kind === 'video' ? 'video' : 'img');
+    node.src = url;
+    if (doc.kind === 'video') { node.controls = true; node.autoplay = true; node.playsInline = true; }
+    node.addEventListener('error', () => {
+      media.innerHTML = '<p class="media-missing">Файл сейчас недоступен: '
+        + 'телефон отключён или файл перемещён. В базе остались имя, дата и папка.</p>';
+    });
+    media.appendChild(node);
+  } else {
+    el('find').value = state.query || '';
+    applyHighlight(el('find').value);
+  }
+
+  if (typeof el('viewer').showModal === 'function') el('viewer').showModal();
 }
 
 function applyHighlight(query) {
   if (!currentDoc) return;
   const text = currentDoc.content || NO_TEXT;
-  docBody.innerHTML = MBHighlight.highlight(text, query);
-  marks = Array.from(docBody.querySelectorAll('mark'));
+  el('doc-body').innerHTML = MBHighlight.highlight(text, query);
+  marks = Array.from(el('doc-body').querySelectorAll('mark'));
   markIndex = marks.length ? 0 : -1;
-  focusMark();
+  focusMark(false);
 }
 
 function focusMark(scroll = true) {
-  marks.forEach((el) => el.classList.remove('current'));
-  findCount.textContent = marks.length ? `${markIndex + 1} / ${marks.length}` : '0 / 0';
+  marks.forEach((node) => node.classList.remove('current'));
+  el('find-count').textContent = marks.length ? `${markIndex + 1} / ${marks.length}` : '0 / 0';
   if (markIndex < 0) return;
-  const el = marks[markIndex];
-  el.classList.add('current');
-  if (scroll) el.scrollIntoView({ block: 'center' });
+  const node = marks[markIndex];
+  node.classList.add('current');
+  if (scroll) node.scrollIntoView({ block: 'center' });
 }
 
 function step(delta) {
@@ -163,37 +268,52 @@ function step(delta) {
   focusMark();
 }
 
-/* ------------------------------------------------------------- события */
-form.addEventListener('submit', (e) => {
-  e.preventDefault();
-  runSearch(document.getElementById('q').value);
-  history.replaceState(null, '', '?q=' + encodeURIComponent(document.getElementById('q').value));
+/* ----------------------------------------------------------------- события */
+el('tabs').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-kind]');
+  if (!button) return;
+  state.kind = button.dataset.kind;
+  Array.from(el('tabs').children).forEach((b) => b.classList.toggle('active', b === button));
+  runSearch(el('q').value.trim());
 });
 
-document.getElementById('close-viewer').addEventListener('click', () => viewer.close());
-document.getElementById('find').addEventListener('input', (e) => applyHighlight(e.target.value));
-document.getElementById('find').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
-  if (e.key === 'Escape') { e.stopPropagation(); viewer.close(); }
+el('search-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  runSearch(el('q').value.trim());
+  history.replaceState(null, '', el('q').value.trim()
+    ? '?q=' + encodeURIComponent(el('q').value.trim()) : location.pathname);
 });
-document.getElementById('find-next').addEventListener('click', () => step(1));
-document.getElementById('find-prev').addEventListener('click', () => step(-1));
-document.getElementById('find-clear').addEventListener('click', () => {
-  findInput.value = '';
+
+el('source').addEventListener('change', () => runSearch(el('q').value.trim()));
+el('close-viewer').addEventListener('click', () => el('viewer').close());
+el('find').addEventListener('input', (event) => applyHighlight(event.target.value));
+el('find').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
+  if (event.key === 'Escape') { event.stopPropagation(); el('viewer').close(); }
+});
+el('find-next').addEventListener('click', () => step(1));
+el('find-prev').addEventListener('click', () => step(-1));
+el('find-clear').addEventListener('click', () => {
+  el('find').value = '';
   applyHighlight('');
-  findInput.focus();
+  el('find').focus();
 });
-viewer.addEventListener('keydown', (e) => {
-  if (e.key === 'F3' || (e.key === 'g' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); step(1); }
+el('viewer').addEventListener('keydown', (event) => {
+  if (event.key === 'F3' || (event.key === 'g' && (event.ctrlKey || event.metaKey))) {
+    event.preventDefault();
+    step(1);
+  }
 });
 
 const initial = new URLSearchParams(location.search).get('q');
-if (initial) { document.getElementById('q').value = initial; runSearch(initial); }
+if (initial) el('q').value = initial;
+runSearch(initial || '');
 
-fetch('/api/stats').then(r => r.json()).then(s => {
-  const counts = Object.entries(s.by_source || {}).map(([k, v]) => `${k}: ${v}`).join(' · ');
+fetch('/api/stats').then((res) => res.json()).then((stats) => {
+  const counts = Object.entries(stats.by_source || {})
+    .map(([key, value]) => `${key}: ${value}`).join(' · ');
   document.querySelector('.sub').textContent =
-    `Всего документов: ${s.total}${counts ? ' — ' + counts : ''}. Всё локально.`;
+    `Всего: ${stats.total}${counts ? ' — ' + counts : ''}. Всё локально, ничего не уходит.`;
 }).catch(() => {});
 </script>
 </body>
