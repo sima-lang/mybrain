@@ -66,3 +66,8 @@ desktop.ini
 *.heic
 *.mp4
 *.mov
+
+# --- Иконки приложения: они нужны в репозитории (для ярлыка на телефоне) ---
+!ui/icon-192.png
+!ui/icon-512.png
+!ui/icon-maskable-512.png
