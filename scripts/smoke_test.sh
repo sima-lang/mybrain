@@ -19,7 +19,7 @@ bad()  { echo "  ПРОВАЛ: $1"; FAILED=1; }
 collect() { python3 scripts/collect.py --db "$DB" --config "$CFG" "$@"; }
 
 # --------------------------------------------------------------------------
-step "1/15 Подготовка тестовых данных"
+step "1/16 Подготовка тестовых данных"
 mkdir -p "$TMP/Документы/подпапка"
 printf 'Закон Ома: сила тока равна напряжению, делённому на сопротивление.\n' \
   > "$TMP/Документы/физика.txt"
@@ -36,7 +36,7 @@ printf '\x00\x01\x02\x03binary' > "$TMP/Документы/картинка.bin"
 find "$TMP/Документы" -type f | sort
 
 # --------------------------------------------------------------------------
-step "2/15 init"
+step "2/16 init"
 if collect init | grep -q "FTS5"; then
   ok "база создана"
 else
@@ -50,21 +50,21 @@ else
 fi
 
 # --------------------------------------------------------------------------
-step "3/15 files: индексируются 4 текстовых файла, tokenizer.py не считается секретом"
+step "3/16 files: индексируются 4 текстовых файла, tokenizer.py не считается секретом"
 OUT="$(collect files --roots "$TMP/Документы")"
 echo "$OUT"
 echo "$OUT" | grep -q "new=4" && ok "new=4 (физика, заметки, вложенная, tokenizer.py)" \
   || bad "ожидалось new=4"
 
 # --------------------------------------------------------------------------
-step "4/15 Повторный сбор ничего не переписывает (инкрементальность)"
+step "4/16 Повторный сбор ничего не переписывает (инкрементальность)"
 OUT="$(collect files --roots "$TMP/Документы")"
 echo "$OUT"
 echo "$OUT" | grep -q "new=0" && echo "$OUT" | grep -q "same=4" \
   && ok "second run: new=0, same=4" || bad "повторный прогон переписывает файлы"
 
 # --------------------------------------------------------------------------
-step "5/15 Поиск по содержимому и по имени файла"
+step "5/16 Поиск по содержимому и по имени файла"
 collect search "закон Ома" | grep -q "физика.txt" && ok "нашёлся физика.txt" \
   || bad "не нашёлся физика.txt"
 collect search "видеокарту" | grep -q "заметки.json" && ok "нашёлся заметки.json" \
@@ -73,7 +73,7 @@ collect search "tokenizer" | grep -q "tokenizer.py" && ok "код tokenizer.py �
   || bad "tokenizer.py ошибочно пропущен"
 
 # --------------------------------------------------------------------------
-step "6/15 Секреты не попали в базу"
+step "6/16 Секреты не попали в базу"
 for secret in hunter2 super-secret; do
   if collect search "$secret" | grep -qi "найдено: [1-9]"; then
     bad "секрет «$secret» попал в базу"
@@ -88,7 +88,7 @@ else
 fi
 
 # --------------------------------------------------------------------------
-step "7/15 Лимит max_files не теряет уже собранное (регресс)"
+step "7/16 Лимит max_files не теряет уже собранное (регресс)"
 # Отдельная папка только с обычными текстовыми файлами: если положить туда же
 # секреты, лимит съедят они, и пустая база ничего не докажет.
 mkdir -p "$TMP/limit-src"
@@ -110,7 +110,7 @@ else
 fi
 
 # --------------------------------------------------------------------------
-step "8/15 Битый config.json даёт понятное сообщение, а не трейсбек"
+step "8/16 Битый config.json даёт понятное сообщение, а не трейсбек"
 printf '{ это не json' > "$TMP/bad.json"
 OUT="$(python3 scripts/collect.py --config "$TMP/bad.json" --db "$TMP/x.db" stats 2>&1)"
 if echo "$OUT" | grep -q "Не удалось прочитать настройки"; then
@@ -121,7 +121,7 @@ fi
 echo "$OUT" | grep -q "Traceback" && bad "показан трейсбек" || ok "трейсбека нет"
 
 # --------------------------------------------------------------------------
-step "9/15 Подсветка ключевых слов (логика ui/highlight.js)"
+step "9/16 Подсветка ключевых слов (логика ui/highlight.js)"
 if command -v node >/dev/null 2>&1; then
   if node scripts/highlight_test.js > "$TMP/highlight.log" 2>&1; then
     ok "все проверки подсветки прошли"
@@ -134,7 +134,7 @@ else
 fi
 
 # --------------------------------------------------------------------------
-step "10/15 Тихий режим не печатает пути (режим автосбора)"
+step "10/16 Тихий режим не печатает пути (режим автосбора)"
 Q1="$(python3 scripts/collect.py --quiet --db "$DB" --config "$CFG" files \
   --roots "$TMP/Документы" 2>&1)"
 Q2="$(python3 scripts/collect.py --db "$DB" --config "$CFG" files \
@@ -145,13 +145,13 @@ else
   ok "путей в выводе нет (ключ работает и до подкоманды, и после)"
 fi
 
-step "11/15 Права: архив закрыт от других пользователей"
+step "11/16 Права: архив закрыт от других пользователей"
 MODE_DB="$(stat -c '%a' "$DB" 2>/dev/null)"
 MODE_DIR="$(stat -c '%a' "$(dirname "$DB")" 2>/dev/null)"
 [ "$MODE_DB" = "600" ] && ok "база 600" || bad "права базы: $MODE_DB (нужно 600)"
 [ "$MODE_DIR" = "700" ] && ok "каталог 700" || bad "права каталога: $MODE_DIR (нужно 700)"
 
-step "12/15 Самопроверка (doctor)"
+step "12/16 Самопроверка (doctor)"
 DOUT="$(python3 scripts/collect.py --db "$DB" --config "$CFG" doctor 2>&1)"
 if echo "$DOUT" | grep -q "Критичных проблем нет"; then
   ok "критичных проблем нет"
@@ -160,7 +160,7 @@ else
   echo "$DOUT" | grep -B1 -A2 "ПРОВАЛ" | head -8
 fi
 
-step "13/15 Маска: неверный пароль открывает безобидный архив"
+step "13/16 Маска: неверный пароль открывает безобидный архив"
 PORT=$(( 9100 + $$ % 400 ))
 python3 -m core.decoy "$TMP/notes.db" >/dev/null 2>&1
 cat > "$TMP/web.json" <<JSON
@@ -209,7 +209,7 @@ REAL_SECRET="$(found_for "$C_RIGHT" 'tokenizer')"
 kill "$WEB_PID" 2>/dev/null
 wait "$WEB_PID" 2>/dev/null
 
-step "14/15 Особый жест: стирает архив, но оставляет маску"
+step "14/16 Особый жест: стирает архив, но оставляет маску"
 mkdir -p "$TMP/panic/data"
 cp "$TMP/notes.db" "$TMP/panic/data/notes.db"
 printf 'секрет' > "$TMP/panic/data/mybrain.db"
@@ -225,7 +225,67 @@ MYBRAIN_CONFIG="$TMP/panic/config.json" PANIC_INSTANT=1 \
 grep -q "Автосбор остановлен" "$TMP/panic/out.txt" && ok "сообщает про остановку автосбора" \
   || bad "нет сообщения про автосбор (таймер в тестах не трогаем)"
 
-step "15/15 Итоговая статистика"
+step "15/16 Регистрация при первом входе и пароль хешем"
+mkdir -p "$TMP/auth/Д"
+printf 'секретный документ про видеокарту\n' > "$TMP/auth/Д/секрет.txt"
+python3 scripts/collect.py --db "$TMP/auth/real.db" --config "$CFG" init >/dev/null
+python3 scripts/collect.py --db "$TMP/auth/real.db" --config "$CFG" files \
+  --roots "$TMP/auth/Д" >/dev/null
+AUTH_PORT=$(( PORT + 1 ))
+cat > "$TMP/auth/config.json" <<JSON
+{ "db": "$TMP/auth/real.db", "decoy_db": "$TMP/auth/notes.db",
+  "web": { "host": "127.0.0.1", "port": $AUTH_PORT } }
+JSON
+MYBRAIN_CONFIG="$TMP/auth/config.json" python3 main.py > "$TMP/auth/server.log" 2>&1 &
+AUTH_PID=$!
+for _ in $(seq 1 40); do
+  curl -s -o /dev/null "http://127.0.0.1:$AUTH_PORT/login" && break
+  sleep 0.3
+done
+AB="http://127.0.0.1:$AUTH_PORT"
+
+code="$(curl -s -o /dev/null -w '%{http_code}' "$AB/")"
+[ "$code" = "302" ] && ok "до регистрации — редирект на регистрацию" \
+  || bad "до регистрации код $code (ждали 302)"
+curl -s "$AB/register" | grep -q "Создать архив" && ok "страница регистрации отдаётся" \
+  || bad "страница регистрации не открылась"
+
+code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'password=123&confirm=123' "$AB/register")"
+[ "$code" = "400" ] && ok "слабый пароль отклонён" || bad "слабый пароль принят ($code)"
+
+C_REAL="$(curl -s -i -X POST --data-urlencode 'password=verniy-parol' \
+  --data-urlencode 'confirm=verniy-parol' "$AB/register" \
+  | grep -i '^set-cookie' | sed 's/.*mb=\([^;]*\).*/\1/' | tr -d '\r')"
+[ -n "$C_REAL" ] && ok "регистрация создала сессию" || bad "нет cookie после регистрации"
+ATOTAL="$(curl -s -H "Cookie: mb=$C_REAL" "$AB/api/stats" \
+  | python3 -c "import json,sys; print(json.load(sys.stdin).get('total', -1))" 2>/dev/null)"
+[ "$ATOTAL" = "1" ] && ok "после регистрации открылся настоящий архив" \
+  || bad "после регистрации total=$ATOTAL"
+
+if grep -q '"password_hash"' "$TMP/auth/config.json" \
+   && [ "$(grep -c '"password"' "$TMP/auth/config.json")" = "0" ]; then
+  ok "пароль сохранён хешем, открытого текста нет"
+else
+  bad "пароль хранится небезопасно"
+fi
+
+C_DECOY="$(curl -s -i -X POST --data-urlencode 'password=chto-popalo' "$AB/login" \
+  | grep -i '^set-cookie' | sed 's/.*mb=\([^;]*\).*/\1/' | tr -d '\r')"
+DTOTAL="$(curl -s -H "Cookie: mb=$C_DECOY" "$AB/api/stats" \
+  | python3 -c "import json,sys; print(json.load(sys.stdin).get('total', -1))" 2>/dev/null)"
+[ "${DTOTAL:-0}" -gt 100 ] && ok "неверный пароль открыл маску ($DTOTAL)" \
+  || bad "после регистрации маска не открылась ($DTOTAL)"
+
+# Выход выполняем С cookie: серверу нужно знать, какую сессию закрывать.
+curl -s -X POST -H "Cookie: mb=$C_REAL" "$AB/logout" >/dev/null
+code="$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: mb=$C_REAL" "$AB/api/stats")"
+[ "$code" = "401" ] && ok "после выхода старая сессия не работает" \
+  || bad "после выхода старая сессия ещё жива (код $code)"
+
+kill "$AUTH_PID" 2>/dev/null
+wait "$AUTH_PID" 2>/dev/null
+
+step "16/16 Итоговая статистика"
 collect stats
 
 if [ "$FAILED" -eq 0 ]; then

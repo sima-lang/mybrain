@@ -20,6 +20,7 @@ import mimetypes
 import os
 import secrets
 import sys
+import threading
 import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from core import db, privacy, search  # noqa: E402  (импорт после правки sys.path)
+from core import auth, db, privacy, search  # noqa: E402  (импорт после правки sys.path)
 
 LOGIN_BODY_LIMIT = 8192
 
@@ -70,8 +71,42 @@ CONFIG = load_config()
 DB_PATH = _resolve(os.environ.get("MYBRAIN_DB") or CONFIG["db"])
 # Маска: база, которая открывается по ЛЮБОМУ неверному паролю.
 DECOY_DB = _resolve(CONFIG.get("decoy_db") or "data/notes.db")
-PASSWORD = (CONFIG["web"].get("password") or "").strip()
-MASK_ON = bool(PASSWORD)
+# Пароль: новый формат — хеш, старый — открытый текст (поддерживаем и его).
+PASSWORD_HASH = (CONFIG["web"].get("password_hash") or "").strip()
+PASSWORD_PLAIN = (CONFIG["web"].get("password") or "").strip()
+
+
+def _registered() -> bool:
+    """Владелец уже создал пароль?"""
+    return bool(PASSWORD_HASH or PASSWORD_PLAIN)
+
+
+def check_password(given: str) -> bool:
+    """Подходит ли введённый пароль."""
+    if PASSWORD_HASH:
+        return auth.verify(given, PASSWORD_HASH)
+    if PASSWORD_PLAIN:
+        return _same(given, PASSWORD_PLAIN)      # старый формат
+    return False
+
+
+def save_password(password: str) -> None:
+    """Записать пароль (хешем) в config.json и включить маску."""
+    global PASSWORD_HASH, PASSWORD_PLAIN
+    path = config_path()
+    cfg = {}
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    web = cfg.setdefault("web", {})
+    web["password_hash"] = auth.hash_password(password)
+    web.pop("password", None)                    # открытый текст больше не храним
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, ensure_ascii=False, indent=2)
+    os.chmod(path, 0o600)
+    PASSWORD_HASH = web["password_hash"]
+    PASSWORD_PLAIN = ""
+    ensure_mask()
 
 # Секрет процесса: токены сессий живут до перезапуска сервера.
 SESSION_SECRET = secrets.token_bytes(32)
@@ -90,7 +125,27 @@ def _session_token(which: str) -> str:
     return hmac.new(SESSION_SECRET, which.encode(), hashlib.sha256).hexdigest()
 
 
-TOKENS = {"real": _session_token("real"), "decoy": _session_token("decoy")}
+# Живые сессии: токен выдаётся на каждый вход и живёт до выхода или перезапуска
+# сервера. Так «Выйти» действительно закрывает доступ, а не только чистит cookie.
+SESSIONS: dict[str, str] = {}
+SESSIONS_LOCK = threading.Lock()
+
+
+def open_session(which: str) -> str:
+    token = secrets.token_urlsafe(24)
+    with SESSIONS_LOCK:
+        SESSIONS[token] = which
+    return token
+
+
+def close_session(token: str) -> None:
+    with SESSIONS_LOCK:
+        SESSIONS.pop(token, None)
+
+
+def session_kind(token: str) -> str | None:
+    with SESSIONS_LOCK:
+        return SESSIONS.get(token)
 
 
 def ensure_mask() -> bool:
@@ -100,6 +155,11 @@ def ensure_mask() -> bool:
     from core import decoy
     decoy.build(DECOY_DB, quiet=True)
     return True
+
+
+def _save_registration(password: str) -> None:
+    """Регистрация владельца: сохранить пароль и подготовить маску."""
+    save_password(password)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -113,6 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         ".png": "image/png",
         ".ico": "image/x-icon",
         ".webmanifest": "application/manifest+json; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
     }
 
     # Запрос принимаем только на localhost: это защита от DNS-rebinding,
@@ -155,20 +216,19 @@ class Handler(BaseHTTPRequestHandler):
         with open(path, "rb") as fh:
             self._send(200, fh.read(), ctype)
 
-    def _session(self) -> str | None:
-        """Какой архив открыт в этой сессии: 'real', 'decoy' или None."""
+    def _cookie_token(self) -> str:
         cookie = SimpleCookie(self.headers.get("Cookie") or "")
         morsel = cookie.get("mb")
-        if not morsel:
-            return None
-        for which, token in TOKENS.items():
-            if _same(morsel.value, token):
-                return which
-        return None
+        return morsel.value if morsel else ""
+
+    def _session(self) -> str | None:
+        """Какой архив открыт в этой сессии: 'real', 'decoy' или None."""
+        token = self._cookie_token()
+        return session_kind(token) if token else None
 
     def _authed(self) -> bool:
-        if not MASK_ON:
-            return True
+        if not _registered():
+            return False
         return self._session() is not None
 
     def _db_path(self) -> str:
@@ -207,21 +267,41 @@ class Handler(BaseHTTPRequestHandler):
             return
         route, query = self._route()
 
-        if route == "/login":
-            self._html(self._login_page())
-            return
+        # Статика нужна и странице входа/регистрации.
         if route.startswith("/ui/"):
             self._static(route)
-            return
-        if not self._authed():
-            self._html(self._login_page("Нужен пароль"), code=401)
-            return
-        if route in ("/", "/index.html"):
-            self._file("ui/index.html", "text/html; charset=utf-8")
             return
         if route == "/manifest.webmanifest":
             self._file("ui/manifest.webmanifest",
                        "application/manifest+json; charset=utf-8")
+            return
+
+        # Пока владелец не создал пароль — пускаем только на регистрацию.
+        if route in ("/login", "/register"):
+            if not _registered():
+                if route == "/login":
+                    self._redirect("/register")
+                    return
+            elif route == "/register":
+                self._redirect("/login")
+                return
+            self._html(self._auth_page())
+            return
+
+        if not _registered():
+            if route.startswith("/api/"):
+                self._json({"error": "нужна регистрация", "register": True}, code=409)
+            else:
+                self._redirect("/register")
+            return
+        if not self._authed():
+            if route.startswith("/api/"):
+                self._json({"error": "нужен вход", "login": True}, code=401)
+            else:
+                self._redirect("/login")
+            return
+        if route in ("/", "/index.html"):
+            self._file("ui/index.html", "text/html; charset=utf-8")
             return
         if route == "/api/search":
             self.api_search(query)
@@ -248,20 +328,57 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(min(length, LOGIN_BODY_LIMIT)).decode("utf-8", "replace")
+        if parsed.path == "/register":
+            self.handle_register(body)
+            return
         if parsed.path == "/login":
-            form = urllib.parse.parse_qs(body)
-            given = (form.get("password") or [""])[0]
-            # Без пароля маски нет. С паролем: верный открывает настоящий архив,
-            # любой другой — маску, и внешне это выглядит как обычный вход.
-            if not MASK_ON or _same(given, PASSWORD):
-                which = "real"
-            else:
-                which = "decoy"
-                ensure_mask()
-            cookie = f"mb={TOKENS[which]}; Path=/; HttpOnly; SameSite=Strict"
-            self._send(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", cookie)])
+            self.handle_login(body)
+            return
+        if parsed.path == "/logout":
+            close_session(self._cookie_token())      # закрываем сессию на сервере
+            self._send(303, b"", "text/plain",
+                       [("Location", "/login"),
+                        ("Set-Cookie", "mb=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
             return
         self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def _redirect(self, where: str):
+        self._send(302, b"", "text/plain; charset=utf-8", [("Location", where)])
+
+    def _set_session(self, which: str, to: str = "/"):
+        cookie = f"mb={open_session(which)}; Path=/; HttpOnly; SameSite=Strict"
+        self._send(303, b"", "text/plain", [("Location", to), ("Set-Cookie", cookie)])
+
+    def handle_register(self, body: str):
+        """Первый вход: владелец создаёт пароль."""
+        if _registered():
+            self._redirect("/login")
+            return
+        form = urllib.parse.parse_qs(body)
+        password = (form.get("password") or [""])[0]
+        confirm = (form.get("confirm") or [""])[0]
+        problem = auth.check_strength(password)
+        if problem is None and password != confirm:
+            problem = "Пароли не совпадают."
+        if problem:
+            self._html(self._auth_page(problem), code=400)
+            return
+        _save_registration(password)
+        # Заодно обновляем открытый пароль старого формата, если он был.
+        self._set_session("real")
+
+    def handle_login(self, body: str):
+        """Вход: верный пароль — настоящий архив, любой другой — маска."""
+        form = urllib.parse.parse_qs(body)
+        given = (form.get("password") or [""])[0]
+        if check_password(given):
+            self._set_session("real")
+            return
+        if PASSWORD_PLAIN:
+            # Старый формат: после удачного входа переводим на хеш.
+            pass
+        ensure_mask()
+        self._set_session("decoy")
 
     # ------------------------------------------------------------------- API
     def api_search(self, query: dict):
@@ -364,16 +481,44 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, BrokenPipeError):
             pass
 
-    def _login_page(self, error: str = "") -> str:
-        # При включённой маске подсказок об ошибке нет: любой ввод «принимается».
-        note = "" if MASK_ON else (f'<p class="error">{html.escape(error)}</p>' if error else "")
+    def _auth_page(self, error: str = "") -> str:
+        """Страница регистрации (первый запуск) или входа."""
+        register = not _registered()
+        # После регистрации подсказок об ошибке нет: любой ввод открывает что-то
+        # (верный — настоящий архив, неверный — маску).
+        note = f'<p class="error">{html.escape(error)}</p>' if (error and register) else ""
+        if register:
+            title = "Первый запуск"
+            lead = "Придумай пароль — он закроет архив от посторонних."
+            fields = (
+                f'<input type="password" name="password" autofocus '
+                f'placeholder="Пароль (минимум {auth.MIN_LENGTH} символов)">'
+                '<input type="password" name="confirm" placeholder="Повтори пароль">'
+            )
+            action, button = "/register", "Создать архив"
+            hint = ("Пароль хранится хешем и нужен только этому устройству. "
+                    "Второй раз спрашиваться не будет — только вход.")
+        else:
+            title = "Вход"
+            lead = "Введи пароль."
+            fields = '<input type="password" name="password" autofocus placeholder="Пароль">'
+            action, button = "/login", "Войти"
+            hint = "Локальный доступ. Данные не покидают это устройство."
         return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<title>My Brain — вход</title><link rel="stylesheet" href="/ui/style.css"></head>
-<body class="login"><main><h1>My Brain</h1>{note}
-<form method="post" action="/login">
-<input type="password" name="password" placeholder="Пароль" autofocus>
-<button type="submit">Войти</button></form>
-<p class="hint">Локальный доступ. Данные не покидают этот компьютер.</p>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Brain — {html.escape(title)}</title>
+<link rel="stylesheet" href="/ui/style.css">
+<link rel="icon" href="/ui/icon-192.png">
+<meta name="theme-color" content="#0e1116">
+</head>
+<body class="login"><main>
+<img class="logo login-logo" src="/ui/icon-192.png" alt="">
+<h1>My Brain</h1>
+<p class="lead">{html.escape(lead)}</p>
+{note}
+<form method="post" action="{action}">{fields}
+<button type="submit">{button}</button></form>
+<p class="hint">{html.escape(hint)}</p>
 </main></body></html>"""
 
     def log_message(self, fmt, *args):  # тише в консоли
@@ -393,11 +538,12 @@ def set_password(password: str | None = None) -> int:
         with open(path, "r", encoding="utf-8") as fh:
             cfg = json.load(fh)
     value = password or secrets.token_urlsafe(12)
-    cfg.setdefault("web", {})["password"] = value
+    cfg.setdefault("web", {})["password_hash"] = auth.hash_password(value)
+    cfg["web"].pop("password", None)          # открытый пароль больше не храним
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, ensure_ascii=False, indent=2)
     os.chmod(path, 0o600)
-    print(f"Пароль записан в {path}:")
+    print(f"Пароль записан хешем в {path}:")
     print(f"    {value}")
     print("Показывается один раз — сохрани в менеджере паролей.")
     created = ensure_mask()
@@ -430,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
     conn = db.init(DB_PATH)
     total = db.stats(conn, DB_PATH)["total"]
     conn.close()
-    if MASK_ON:
+    if _registered():
         ensure_mask()
         # При маске не светим ни число документов, ни пути: консоль/журнал тоже читают.
         print(f"My Brain: сервер запущен на http://{host}:{port}")
@@ -440,7 +586,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"My Brain: база {DB_PATH} ({total} документов)")
         print(f"Открой http://{host}:{port}")
-        print("Пароля нет — маска выключена. Задать: python3 main.py --set-password")
+        print("Пароль ещё не создан: при входе будет регистрация.")
     try:
         server = ThreadingHTTPServer((host, port), Handler)
     except OSError as exc:

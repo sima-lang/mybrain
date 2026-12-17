@@ -21,6 +21,7 @@
       <h1>My Brain</h1>
       <p class="sub">Личный архив: файлы, фото, видео, история. Всё локально.</p>
     </div>
+    <button id="logout" class="ghost" type="button" title="Выйти из архива">Выйти</button>
   </div>
 </header>
 
@@ -106,6 +107,8 @@ async function runSearch(query) {
   let data;
   try {
     const res = await fetch('/api/search?' + params.toString());
+    if (res.status === 401) { location.assign('/login'); return; }
+    if (res.status === 409) { location.assign('/register'); return; }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     data = await res.json();
   } catch (err) {
@@ -285,6 +288,10 @@ el('search-form').addEventListener('submit', (event) => {
 });
 
 el('source').addEventListener('change', () => runSearch(el('q').value.trim()));
+el('logout').addEventListener('click', async () => {
+  try { await fetch('/logout', { method: 'POST' }); } catch (err) { /* всё равно уходим */ }
+  location.assign('/login');
+});
 el('close-viewer').addEventListener('click', () => el('viewer').close());
 el('find').addEventListener('input', (event) => applyHighlight(event.target.value));
 el('find').addEventListener('keydown', (event) => {

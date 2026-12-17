@@ -235,8 +235,32 @@ dialog details { margin-top: 12px; }
 dialog summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 dialog details pre { max-height: 22vh; margin-top: 8px; }
 
-/* --- вход ----------------------------------------------------------------- */
-body.login main { max-width: 360px; margin-top: 18vh; text-align: center; }
-body.login form { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
-.error { color: #ff7b72; font-size: 13px; }
-.hint { color: var(--muted); font-size: 12px; margin-top: 16px; }
+/* --- выход ---------------------------------------------------------------- */
+.ghost {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 500;
+  padding: 7px 12px;
+  font-size: 12.5px;
+}
+.ghost:hover { border-color: var(--accent); color: var(--text); filter: none; }
+
+/* --- регистрация и вход --------------------------------------------------- */
+body.login main { max-width: 380px; margin: 12vh auto 0; text-align: center; padding: 0 20px 40px; }
+.login-logo { width: 64px; height: 64px; margin: 0 auto 10px; display: block; }
+body.login h1 { font-size: 26px; }
+.lead { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+body.login form { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; }
+body.login input { text-align: center; }
+.error {
+  color: #ffb4ad;
+  font-size: 13px;
+  background: rgba(255, 123, 114, 0.12);
+  border: 1px solid rgba(255, 123, 114, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 16px 0 0;
+}
+.hint { color: var(--muted); font-size: 12px; margin-top: 18px; line-height: 1.5; }
