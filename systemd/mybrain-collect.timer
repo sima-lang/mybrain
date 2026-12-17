@@ -1,0 +1,12 @@
+[Unit]
+Description=My Brain: сбор личного архива каждые __INTERVAL__ мин
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=__INTERVAL__min
+RandomizedDelaySec=2min
+Persistent=true
+Unit=mybrain-collect.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,68 @@
+# ============================================================
+#  My Brain — локальный проект. Данные НЕ публикуются.
+#  Всё личное (база, копии с телефона, отчёты) остаётся на диске.
+# ============================================================
+
+# --- Данные приложения: личный архив, ему не место в репозитории ---
+data/
+config.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# --- Отчёты и выгрузки ---
+report*.txt
+ОТЧЁТ*.txt
+*.log
+
+# --- Секреты (на случай, если появятся) ---
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+credentials*.yaml
+auth.json
+secrets*.json
+secrets*.yaml
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.python-version
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Редакторы и ОС ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Чего в репозитории быть не должно даже случайно ---
+*.pdf
+*.docx
+*.xlsx
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.mp4
+*.mov

@@ -1,0 +1,8 @@
+[tool.ruff]
+# Целимся в Python 3.10+: проект не требует ничего новее.
+target-version = "py310"
+line-length = 100
+exclude = ["data", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]

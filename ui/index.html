@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Brain — локальный поиск</title>
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<header>
+  <h1>My Brain</h1>
+  <p class="sub">Личный архив: файлы, браузер, Telegram, телефон. Всё локально.</p>
+</header>
+
+<main>
+  <form id="search-form">
+    <input id="q" type="search" placeholder="Что искать? Например: закон Ома, договор, 3060" autofocus>
+    <select id="source">
+      <option value="">все источники</option>
+      <option value="files">файлы ПК</option>
+      <option value="browser">браузер</option>
+      <option value="telegram">Telegram</option>
+      <option value="phone">телефон</option>
+    </select>
+    <select id="kind">
+      <option value="">любой тип</option>
+      <option value="text">текст</option>
+      <option value="message">сообщение</option>
+      <option value="history">история</option>
+      <option value="photo">фото</option>
+      <option value="video">видео</option>
+      <option value="document">документ</option>
+    </select>
+    <button type="submit">Найти</button>
+  </form>
+
+  <p id="status" class="status"></p>
+  <div id="results"></div>
+</main>
+
+<dialog id="viewer">
+  <article>
+    <header>
+      <h2 id="doc-title">Документ</h2>
+      <button id="close-viewer" type="button">Закрыть</button>
+    </header>
+    <p id="doc-meta" class="meta"></p>
+
+    <div class="findbar">
+      <input id="find" type="search" placeholder="подсветить слово (по умолчанию — слово из поиска)">
+      <button id="find-clear" type="button" title="Снять подсветку">сброс</button>
+      <button id="find-prev" type="button" title="Предыдущее совпадение">‹</button>
+      <span id="find-count" class="count">0 / 0</span>
+      <button id="find-next" type="button" title="Следующее совпадение">›</button>
+    </div>
+
+    <pre id="doc-body"></pre>
+
+    <details id="doc-details">
+      <summary>метаданные файла</summary>
+      <pre id="doc-meta-body"></pre>
+    </details>
+  </article>
+</dialog>
+
+<script src="/ui/highlight.js"></script>
+<script>
+const form = document.getElementById('search-form');
+const status = document.getElementById('status');
+const results = document.getElementById('results');
+const viewer = document.getElementById('viewer');
+const docBody = document.getElementById('doc-body');
+const findInput = document.getElementById('find');
+const findCount = document.getElementById('find-count');
+
+const NO_TEXT = '(нет текста: у этого файла индексируются только имя, дата и папка)';
+const esc = MBHighlight.escapeHtml;
+
+let lastQuery = '';      // запрос, которым искали
+let currentDoc = null;   // открытый документ
+let marks = [];          // найденные совпадения в открытом файле
+let markIndex = -1;
+
+/* ---------------------------------------------------------------- поиск */
+async function runSearch(query) {
+  if (!query.trim()) { status.textContent = 'Введите запрос.'; return; }
+  lastQuery = query;
+  status.textContent = 'Ищу…';
+  results.innerHTML = '';
+  const params = new URLSearchParams({
+    q: query,
+    source: document.getElementById('source').value,
+    kind: document.getElementById('kind').value,
+    limit: '50'
+  });
+  const res = await fetch('/api/search?' + params.toString());
+  const data = await res.json();
+  status.textContent = data.count ? `Найдено: ${data.count}` : 'Ничего не найдено.';
+  for (const row of data.results) {
+    const div = document.createElement('div');
+    div.className = 'card';
+    const title = esc(row.title || '(без названия)');
+    const snip = esc(row.snippet || '').replace(/⟦/g, '<mark>').replace(/⟧/g, '</mark>');
+    div.innerHTML = `
+      <h3><a href="#" data-id="${row.id}">${title}</a></h3>
+      <p class="meta">${esc(row.source)} / ${esc(row.kind)}
+        ${row.created_at ? '· ' + esc(row.created_at.slice(0, 16).replace('T', ' ')) : ''}</p>
+      ${row.path ? `<p class="path">${esc(row.path)}</p>` : ''}
+      ${snip ? `<p class="snippet">${snip}</p>` : ''}`;
+    div.querySelector('a').addEventListener('click', (e) => {
+      e.preventDefault();
+      openDoc(row.id);
+    });
+    results.appendChild(div);
+  }
+}
+
+/* ------------------------------------------------------- просмотр файла */
+async function openDoc(id) {
+  const doc = await (await fetch('/api/doc?id=' + id)).json();
+  if (doc.error) { status.textContent = doc.error; return; }
+  currentDoc = doc;
+
+  document.getElementById('doc-title').textContent = doc.title || '(без названия)';
+  const meta = [doc.source, doc.kind, doc.created_at, doc.path].filter(Boolean).join(' · ');
+  document.getElementById('doc-meta').textContent =
+    meta + (doc.truncated ? ` · показаны первые ${doc.content.length.toLocaleString('ru-RU')} символов` : '');
+
+  const metaBody = document.getElementById('doc-meta-body');
+  try {
+    metaBody.textContent = doc.meta ? JSON.stringify(JSON.parse(doc.meta), null, 2) : '—';
+  } catch (e) {
+    metaBody.textContent = doc.meta || '—';
+  }
+
+  // По умолчанию подсвечиваем то, чем искали.
+  findInput.value = lastQuery || '';
+  applyHighlight(findInput.value);
+  viewer.showModal();
+}
+
+function applyHighlight(query) {
+  if (!currentDoc) return;
+  const text = currentDoc.content || NO_TEXT;
+  docBody.innerHTML = MBHighlight.highlight(text, query);
+  marks = Array.from(docBody.querySelectorAll('mark'));
+  markIndex = marks.length ? 0 : -1;
+  focusMark();
+}
+
+function focusMark(scroll = true) {
+  marks.forEach((el) => el.classList.remove('current'));
+  findCount.textContent = marks.length ? `${markIndex + 1} / ${marks.length}` : '0 / 0';
+  if (markIndex < 0) return;
+  const el = marks[markIndex];
+  el.classList.add('current');
+  if (scroll) el.scrollIntoView({ block: 'center' });
+}
+
+function step(delta) {
+  if (!marks.length) return;
+  markIndex = (markIndex + delta + marks.length) % marks.length;
+  focusMark();
+}
+
+/* ------------------------------------------------------------- события */
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  runSearch(document.getElementById('q').value);
+  history.replaceState(null, '', '?q=' + encodeURIComponent(document.getElementById('q').value));
+});
+
+document.getElementById('close-viewer').addEventListener('click', () => viewer.close());
+document.getElementById('find').addEventListener('input', (e) => applyHighlight(e.target.value));
+document.getElementById('find').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+  if (e.key === 'Escape') { e.stopPropagation(); viewer.close(); }
+});
+document.getElementById('find-next').addEventListener('click', () => step(1));
+document.getElementById('find-prev').addEventListener('click', () => step(-1));
+document.getElementById('find-clear').addEventListener('click', () => {
+  findInput.value = '';
+  applyHighlight('');
+  findInput.focus();
+});
+viewer.addEventListener('keydown', (e) => {
+  if (e.key === 'F3' || (e.key === 'g' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); step(1); }
+});
+
+const initial = new URLSearchParams(location.search).get('q');
+if (initial) { document.getElementById('q').value = initial; runSearch(initial); }
+
+fetch('/api/stats').then(r => r.json()).then(s => {
+  const counts = Object.entries(s.by_source || {}).map(([k, v]) => `${k}: ${v}`).join(' · ');
+  document.querySelector('.sub').textContent =
+    `Всего документов: ${s.total}${counts ? ' — ' + counts : ''}. Всё локально.`;
+}).catch(() => {});
+</script>
+</body>
+</html>
